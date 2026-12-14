@@ -4,7 +4,6 @@
   apt:
     name:
       - sqlite3
-      - python3-venv
       - nginx
       - supervisor
 
@@ -38,11 +37,10 @@
     name: fr_FR.UTF-8
     state: present
 
-- name: Create backend venv
-  command:
-    cmd: python3 -m venv --clear --system-site-packages {{ venv.path }}
-    creates: "{{ venv.path }}/lib/python{{ ansible_facts.python.version.major }}.{{ ansible_facts.python.version.minor }}"
-  register: backend_venv
+- name: Install uv
+  shell:
+    cmd: curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR={{ uv.bin | dirname }} UV_NO_MODIFY_PATH=1 sh
+    creates: "{{ uv.bin }}"
 
 - name: Install {{ project_slug }}-ctl
   template:
@@ -109,19 +107,31 @@
   become_user: "{{ main_user }}"
   register: clonecode
 
+- name: Read the python version of the backend
+  slurp:
+    src: "{{ backend_path }}/.python-version"
+  register: python_version_file
+
+- name: Set the python version of the backend
+  set_fact:
+    python_version: "{{ (python_version_file.content | b64decode).strip().split('.')[:2] | join('.') }}"
+
+- name: Create backend venv
+  command:
+    cmd: "{{ uv.bin }} venv --clear --python {{ python_version }} {{ venv.path }}"
+    creates: "{{ venv.path }}/lib/python{{ python_version }}"
+  environment:
+    UV_PYTHON_INSTALL_DIR: "{{ uv.python_install_dir }}"
+  register: backend_venv
+
 - name: Decide whether to update the backend
   set_fact:
     backend_update: "{{ clonecode.changed or backend_venv.changed or force_update is defined }}"
 
-- name: Upgrade pip
-  command:
-    cmd: "{{ venv.path }}/bin/pip install --upgrade pip>=26.2.2"
-  when: backend_update
-
 # TODO only when code changes
 - name: Install python dependencies
   command:
-    cmd: "{{ venv.path }}/bin/pip install -r requirements.txt"
+    cmd: "{{ uv.bin }} pip install --python {{ venv.path }}/bin/python -r requirements.txt"
     chdir: "{{ backend_path }}"
   when: backend_update
 
